@@ -1,0 +1,30 @@
+# Local deploy config for the POS Coverage worker.
+#
+# Not part of the published repo history (the GitHub repo has no wrangler.toml).
+# It exists so `npx wrangler deploy` keeps the dashboard-managed D1 binding and
+# does not wipe plain vars. Contains no secrets.
+#
+# Fill in database_id and account_id below, then:
+#   npx wrangler deploy
+#
+# Keep this file out of commits unless we decide to publish it:
+#   git update-index --skip-worktree wrangler.toml   (or add it to .gitignore)
+
+name = "pos-coverage"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+# Do not delete dashboard-managed vars that are absent from this file.
+# Secrets (DEVICE_KEY, DASHBOARD_KEY, LICENSE_READ_KEY) are never deleted by a deploy.
+keep_vars = true
+
+# Uncomment and fill from the dashboard URL, e.g.
+# https://dash.cloudflare.com/<account_id>/workers/services/view/pos-coverage
+# Needed when the API token cannot read /memberships.
+account_id = "25c3790ef6fd38102ddf11c0753ef736"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "pos-coverage"
+database_id = "387dba40-5e6a-41b7-9d40-c2184fbfecf7"

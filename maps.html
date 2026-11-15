@@ -454,12 +454,25 @@ function showUnconfigured() {
 }
 
 // ── APP BAR ────────────────────────────────────────────────────────────────────
+function appendSuspectChip(bar) {
+  const chip = document.createElement('button');
+  chip.className = 'app-tab suspect-chip' + (suspectOnly ? ' active' : '');
+  chip.dataset.appId = '__suspect';
+  chip.textContent = 'Suspect (IP only)';
+  chip.addEventListener('click', () => {
+    suspectOnly = !suspectOnly;
+    document.querySelectorAll('.suspect-chip').forEach(c => c.classList.toggle('active', suspectOnly));
+    applyLayer();
+  });
+  bar.appendChild(chip);
+}
+
 function renderAppBar(apps) {
   const bar = document.getElementById('app-bar');
-  if (!apps || apps.length === 0) { bar.classList.remove('visible'); return; }
+  bar.innerHTML = '';
+  if (!apps || apps.length === 0) { bar.classList.add('visible'); appendSuspectChip(bar); return; }
 
   bar.classList.add('visible');
-  bar.innerHTML = '';
 
   // "All" tab
   const allTab = makeTab('all', 'All', null);
@@ -471,16 +484,7 @@ function renderAppBar(apps) {
     bar.appendChild(tab);
   });
 
-  // Suspect (IP only) filter chip
-  const suspectChip = document.createElement('button');
-  suspectChip.className = 'app-tab suspect-chip' + (suspectOnly ? ' active' : '');
-  suspectChip.textContent = 'Suspect (IP only)';
-  suspectChip.addEventListener('click', () => {
-    suspectOnly = !suspectOnly;
-    document.querySelectorAll('.suspect-chip').forEach(c => c.classList.toggle('active', suspectOnly));
-    applyLayer();
-  });
-  bar.appendChild(suspectChip);
+  appendSuspectChip(bar);
 }
 
 function makeTab(app_id, label, count) {
@@ -589,10 +593,12 @@ function resumeRefresh() {
 
 function switchApp(app_id) {
   activeAppId = app_id;
-  // Update active state on tabs
+  // Update active state on tabs (suspect chip owned by suspectOnly)
   document.querySelectorAll('.app-tab').forEach(t => {
+    if (t.classList.contains('suspect-chip')) return;
     t.classList.toggle('active', t.dataset.appId === app_id);
   });
+  document.querySelectorAll('.suspect-chip').forEach(c => c.classList.toggle('active', suspectOnly));
   fetchAll();
 }
 
@@ -611,7 +617,7 @@ function toggleLayer() {
 }
 function visiblePoints() {
   if (!suspectOnly) return allPoints;
-  return allPoints.filter(p => p.loc_source === 'ip');
+  return allPoints.filter(p => !p.loc_source || p.loc_source === 'ip' || p.loc_source === 'unknown');
 }
 function applyLayer() {
   document.getElementById('layer-icon-dot').style.display  = showDotView ? 'block' : 'none';
@@ -647,9 +653,8 @@ function showDots(pts) {
     const online = p.is_online;
     const solid  = (p.loc_source === 'store' || p.loc_source === 'gps');
     const baseColor = online ? '#22c55e' : '#6b7280';
-    const isNullSrc = !p.loc_source || p.loc_source === 'unknown' || p.loc_source === 'none';
-    const color = isNullSrc ? '#6b7280' : baseColor;
-    const hollow = !solid;
+    const color = baseColor; // colour encodes online/offline only
+    const hollow = !solid;  // fill/border style encodes source
     const glow   = (online && solid) ? '0 0 8px 2px #22c55e88' : 'none';
     const size   = online ? 14 : 10;
     const half   = size / 2;
@@ -676,6 +681,7 @@ function showDots(pts) {
     </div>`;
     L.marker([p.lat,p.lng],{icon}).bindPopup(popup,{maxWidth:200}).addTo(dotGroup);
   });
+  dotGroup.addTo(map); // render markers on the map (do not remove)
 }
 
 function removeHeat() { if(heatLayer){map.removeLayer(heatLayer);heatLayer=null;} }
