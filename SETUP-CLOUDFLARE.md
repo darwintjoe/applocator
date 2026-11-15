@@ -214,6 +214,29 @@ pos-coverage/
 
 ---
 
+## Phase 1 migration (location source tracking)
+
+Run once on an existing database:
+
+```bash
+wrangler d1 execute pos-coverage --file=./migrations/0001_location_source.sql --remote
+```
+
+New device columns (additive):
+- `loc_source`  TEXT — 'store' | 'gps' | 'ip' | 'unknown' | 'none'
+- `loc_updated` TEXT
+- `geo_country` TEXT
+- `geo_city`    TEXT
+- `geo_asn`     INTEGER
+- `install_id`  TEXT (unique when not null)
+- `archived`    INTEGER NOT NULL DEFAULT 0
+
+Source priority: `store`/`gps` always win; `ip` may only fill or refresh rows whose
+`loc_source` is NULL, `ip`, or `unknown`. `OFFLINE_MINUTES = 90`.
+
+`GET /last-seen` contract unchanged (keys `device_id`, `last_seen`, `first_seen`).
+`/ping` keeps returning 404 `{error:"Unknown device — register first"}` for unknown devices.
+
 ## Updating the Worker Later
 
 ```bash

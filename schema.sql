@@ -1,4 +1,4 @@
--- POS Coverage — D1 Schema v3
+-- POS Coverage — D1 Schema v3 (Phase 1: location source tracking)
 -- Run: wrangler d1 execute pos-coverage --file=./schema.sql --remote
 -- Safe to re-run: all statements use IF NOT EXISTS / OR IGNORE
 
@@ -27,9 +27,18 @@ CREATE TABLE IF NOT EXISTS devices (
   first_seen  TEXT NOT NULL,
   last_ping   TEXT NOT NULL,
   ping_count  INTEGER DEFAULT 0,
+  loc_source  TEXT,            -- 'store' | 'gps' | 'ip' | 'unknown' | 'none'
+  loc_updated TEXT,
+  geo_country TEXT,
+  geo_city    TEXT,
+  geo_asn     INTEGER,
+  install_id  TEXT,
+  archived    INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (app_id) REFERENCES apps(app_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_last_ping  ON devices (last_ping DESC);
-CREATE INDEX IF NOT EXISTS idx_first_seen ON devices (first_seen DESC);
-CREATE INDEX IF NOT EXISTS idx_app_id     ON devices (app_id);
+CREATE INDEX IF NOT EXISTS idx_last_ping     ON devices (last_ping DESC);
+CREATE INDEX IF NOT EXISTS idx_first_seen    ON devices (first_seen DESC);
+CREATE INDEX IF NOT EXISTS idx_app_id        ON devices (app_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_install_id ON devices (install_id) WHERE install_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_geo_country   ON devices (geo_country);
