@@ -42,3 +42,15 @@ CREATE INDEX IF NOT EXISTS idx_first_seen    ON devices (first_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_app_id        ON devices (app_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_install_id ON devices (install_id) WHERE install_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_geo_country   ON devices (geo_country);
+
+-- Archive log — audit trail for archived devices (one row per device, upserted)
+CREATE TABLE IF NOT EXISTS device_archive_log (
+  device_id  TEXT PRIMARY KEY,
+  archived   INTEGER NOT NULL DEFAULT 1,
+  reason     TEXT,
+  batch      TEXT,
+  archived_at TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_archive_batch ON device_archive_log (batch);

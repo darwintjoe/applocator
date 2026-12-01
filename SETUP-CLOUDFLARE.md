@@ -237,6 +237,89 @@ Source priority: `store`/`gps` always win; `ip` may only fill or refresh rows wh
 `GET /last-seen` contract unchanged (keys `device_id`, `last_seen`, `first_seen`).
 `/ping` keeps returning 404 `{error:"Unknown device — register first"}` for unknown devices.
 
+## Phase 2 migration (archive log)
+
+Run once on an existing database:
+
+```bash
+wrangler d1 execute pos-coverage --file=./migrations/0002_archive_log.sql --remote
+```
+
+Creates the audit trail used by the manual hide/show feature and by the cleanup batches:
+
+```sql
+CREATE TABLE IF NOT EXISTS device_archive_log (
+  device_id  TEXT PRIMARY KEY,
+  archived   INTEGER NOT NULL DEFAULT 1,
+  reason     TEXT,
+  batch      TEXT,
+  archived_at TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_archive_batch ON device_archive_log (batch);
+```
+
+Re-runnable (`IF NOT EXISTS`). The same statements are also in `schema.sql` for fresh installs.
+
+## Archive / restore a device (dashboard only)
+
+Endpoint: `PATCH /devices/:device_id`
+
+```bash
+curl -X PATCH https://pos-coverage.YOUR-SUBDOMAIN.workers.dev/devices/<device_id> \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: YOUR_DASHBOARD_KEY" \
+  -d '{"archived": true}'
+```
+
+- Auth: `x-api-key: DASHBOARD_KEY` only. `DEVICE_KEY` is rejected (401) on this route.
+- Body: `{"archived": true}` hides the row, `{"archived": false}` restores it.
+- 200 → `{"ok":true,"device_id":"<id>","archived":true|false}`
+- 400 → `{"error":"archived must be boolean"}`
+- 401 → `{"error":"Unauthorized"}`
+- 404 → `{"error":"unknown_device"}` (unknown id, or id failing the `[A-Za-z0-9_-]`, max-64 validation)
+
+Archiving is **not** deletion: the row stays in `devices`, still accepts pings, and is fully
+reversible. Every archive/restore is upserted into `device_archive_log` (one row per device,
+`archived` 1/0, `updated_at` refreshed, `reason` + `batch` recorded).
+
+`GET /devices` now also returns the `archived` column; archived rows are excluded unless
+`?include_archived=1`. `GET /stats` gained one extra key `archived` (count of archived rows for
+the same app filter); all other stats keys keep their existing values.
+
+### Archive rules and exclusions
+
+Rules evaluated in order for the Phase 2 cleanup:
+
+| Rule | Predicate | Reason string |
+|---|---|---|
+| `A1` | `loc_source IN ('ip','unknown') AND geo_country IS NOT NULL AND geo_country <> 'ID'` | `ip_wrong_country` |
+| `A2` | `loc_source IN ('ip','unknown') AND latitude IS NOT NULL AND (latitude NOT BETWEEN -11 AND 6 OR longitude NOT BETWEEN 95 AND 141)` | `geo_outside_id` |
+| `A3` | `ping_count = 1 AND last_ping < datetime('now','-30 days')` | `dead_duplicate` |
+| `C8` | explicit test device_id list | `test_artifact` |
+
+Never archived (global exclusions): `install_id IS NOT NULL`, `loc_source IN ('store','gps')`,
+`last_ping >= datetime('now','-24 hours')`.
+
+Batching: one `UPDATE devices SET archived = 1 WHERE device_id IN (<=100 ids>)` plus one
+`INSERT OR REPLACE INTO device_archive_log (...)` per batch. D1 allows at most 100 bound
+parameters per statement, so id lists are chunked to 100. Rows are never deleted.
+
+### Undo a batch
+
+```sql
+UPDATE devices SET archived = 0 WHERE device_id IN (<ids of the batch>);
+UPDATE device_archive_log SET archived = 0, updated_at = <now ISO> WHERE batch = '<batch id>';
+```
+
+### Dashboard
+
+- Dot popup has a **Hide this dot** / **Show again** button (one dot at a time; no bulk action).
+- New **Archived** chip next to **Suspect (IP only)**. Active → fetches with
+  `?include_archived=1`, shows only `archived = 1` rows, drawn muted (dashed ring, lower opacity).
+  Chip label shows the archived count from `GET /stats`.
+- App filter, dots/heatmap toggle, 90-minute window, 30-second poll and long-press rename unchanged.
+
 ## Updating the Worker Later
 
 ```bash

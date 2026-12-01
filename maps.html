@@ -264,6 +264,16 @@ body.dark {
 }
 .pop-status.online  { background:#22c55e18; color:#22c55e; }
 .pop-status.offline { background:#6b728018; color:#6b7280; }
+.pop-actions { margin-top:10px; }
+.pop-btn {
+  width:100%; padding:7px 10px; border-radius:7px; cursor:pointer;
+  font-family:'Inter',sans-serif; font-size:11px; font-weight:500;
+  background:transparent; color:var(--muted); border:1px solid var(--pill-border);
+  transition:all .15s;
+}
+.pop-btn:hover { color:var(--text); border-color:var(--text); }
+.pop-btn.hide:hover { color:#ef4444; border-color:#ef4444; }
+.pop-btn.show:hover { color:#22c55e; border-color:#22c55e; }
 
 @media (max-width:480px) { .leaflet-control-attribution { display:none; } }
 </style>
@@ -405,6 +415,7 @@ let activeAppId   = 'all';   // current app filter
 let knownApps     = [];       // [{ app_id, app_name, device_count }]
 let showDotView   = localStorage.getItem('map_layer') !== 'heat';
 let suspectOnly   = false;
+let archivedOnly  = false;   // Archived chip: show hidden (archived) rows only
 
 // ── FETCH ──────────────────────────────────────────────────────────────────────
 async function fetchAll() {
@@ -412,17 +423,21 @@ async function fetchAll() {
   try {
     const headers = { 'x-api-key': DASH_KEY };
     const base    = WORKER_URL.replace(/\/$/,'');
-    const appQ    = activeAppId !== 'all' ? `?app_id=${encodeURIComponent(activeAppId)}` : '';
+    const appQ    = activeAppId !== 'all' ? `app_id=${encodeURIComponent(activeAppId)}` : '';
+
+    const statsUrl  = base + '/stats'   + (appQ ? '?' + appQ : '');
+    const devQuery  = [appQ, archivedOnly ? 'include_archived=1' : ''].filter(Boolean).join('&');
+    const devicesUrl= base + '/devices' + (devQuery ? '?' + devQuery : '');
 
     const [stats, devices, apps] = await Promise.all([
-      fetch(base + '/stats'   + appQ, { headers }).then(r => { if(!r.ok) throw new Error('stats '+r.status); return r.json(); }),
-      fetch(base + '/devices' + appQ, { headers }).then(r => { if(!r.ok) throw new Error('devices '+r.status); return r.json(); }),
+      fetch(statsUrl,   { headers }).then(r => { if(!r.ok) throw new Error('stats '+r.status); return r.json(); }),
+      fetch(devicesUrl, { headers }).then(r => { if(!r.ok) throw new Error('devices '+r.status); return r.json(); }),
       fetch(base + '/apps',           { headers }).then(r => r.ok ? r.json() : []),
     ]);
 
     knownApps = apps;
-    renderAppBar(apps);
     renderStats(stats);
+    renderAppBar(apps, stats.archived || 0);
 
     const now = Date.now();
     allPoints = devices.map(d => ({
@@ -438,7 +453,8 @@ async function fetchAll() {
       geo_country:d.geo_country || null,
       geo_asn:    d.geo_asn != null ? d.geo_asn : null,
       ping_count: d.ping_count != null ? d.ping_count : 0,
-    }));
+      archived:   d.archived === 1 || d.archived === true,
+    })).filter(p => archivedOnly ? p.archived : !p.archived);
 
     applyLayer();
     setSyncBadge('Synced ' + new Date().toLocaleTimeString());
@@ -467,10 +483,33 @@ function appendSuspectChip(bar) {
   bar.appendChild(chip);
 }
 
-function renderAppBar(apps) {
+function appendArchivedChip(bar, archivedCount) {
+  const chip = document.createElement('button');
+  chip.className = 'app-tab archived-chip' + (archivedOnly ? ' active' : '');
+  chip.dataset.appId = '__archived';
+  chip.textContent = 'Archived';
+  const countSpan = document.createElement('span');
+  countSpan.className = 'app-tab-count';
+  countSpan.textContent = fmt(archivedCount || 0);
+  chip.appendChild(countSpan);
+  chip.addEventListener('click', () => {
+    archivedOnly = !archivedOnly;
+    document.querySelectorAll('.archived-chip').forEach(c => c.classList.toggle('active', archivedOnly));
+    fetchAll();
+  });
+  chip.title = 'Show hidden (archived) devices';
+  bar.appendChild(chip);
+}
+
+function renderAppBar(apps, archivedCount) {
   const bar = document.getElementById('app-bar');
   bar.innerHTML = '';
-  if (!apps || apps.length === 0) { bar.classList.add('visible'); appendSuspectChip(bar); return; }
+  if (!apps || apps.length === 0) {
+    bar.classList.add('visible');
+    appendSuspectChip(bar);
+    appendArchivedChip(bar, archivedCount);
+    return;
+  }
 
   bar.classList.add('visible');
 
@@ -485,6 +524,7 @@ function renderAppBar(apps) {
   });
 
   appendSuspectChip(bar);
+  appendArchivedChip(bar, archivedCount);
 }
 
 function makeTab(app_id, label, count) {
@@ -593,12 +633,13 @@ function resumeRefresh() {
 
 function switchApp(app_id) {
   activeAppId = app_id;
-  // Update active state on tabs (suspect chip owned by suspectOnly)
+  // Update active state on tabs (suspect/archived chips own their own state)
   document.querySelectorAll('.app-tab').forEach(t => {
-    if (t.classList.contains('suspect-chip')) return;
+    if (t.classList.contains('suspect-chip') || t.classList.contains('archived-chip')) return;
     t.classList.toggle('active', t.dataset.appId === app_id);
   });
   document.querySelectorAll('.suspect-chip').forEach(c => c.classList.toggle('active', suspectOnly));
+  document.querySelectorAll('.archived-chip').forEach(c => c.classList.toggle('active', archivedOnly));
   fetchAll();
 }
 
@@ -616,8 +657,10 @@ function toggleLayer() {
   applyLayer();
 }
 function visiblePoints() {
-  if (!suspectOnly) return allPoints;
-  return allPoints.filter(p => !p.loc_source || p.loc_source === 'ip' || p.loc_source === 'unknown');
+  if (archivedOnly) return allPoints.filter(p => p.archived);
+  const pts = allPoints.filter(p => !p.archived);
+  if (!suspectOnly) return pts;
+  return pts.filter(p => !p.loc_source || p.loc_source === 'ip' || p.loc_source === 'unknown');
 }
 function applyLayer() {
   document.getElementById('layer-icon-dot').style.display  = showDotView ? 'block' : 'none';
@@ -660,9 +703,13 @@ function showDots(pts) {
     const half   = size / 2;
     const fill   = hollow ? 'transparent' : color;
     const border = hollow ? `2px solid ${color}` : '2px solid rgba(255,255,255,.6)';
+    // Archived rows render muted + dashed so they never look like live dots
+    const iconHtml = p.archived
+      ? `<div style="width:${size}px;height:${size}px;border-radius:50%;background:transparent;border:2px dashed ${color};box-shadow:none;cursor:pointer;opacity:.4"></div>`
+      : `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${fill};border:${border};box-shadow:${glow};cursor:pointer"></div>`;
     const icon   = L.divIcon({
       className: '',
-      html: `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${fill};border:${border};box-shadow:${glow};cursor:pointer"></div>`,
+      html: iconHtml,
       iconSize:[size,size], iconAnchor:[half,half], popupAnchor:[0,-half]
     });
     const ago   = p.last_ping ? timeAgo(new Date(p.last_ping).getTime()) : '\u2014';
@@ -678,8 +725,12 @@ function showDots(pts) {
       <div class="pop-row">Pings: <span>${p.ping_count != null ? p.ping_count : '\u2014'}</span></div>
       <div class="pop-row">Last ping: <span>${ago}</span></div>
       <div class="pop-status ${online?'online':'offline'}">${online?'\u2713 ONLINE':'\u2717 OFFLINE'}</div>
+      <div class="pop-actions">
+        <button class="pop-btn ${p.archived ? 'show' : 'hide'}" data-archive-id="${p.device_id || ''}" data-archived="${p.archived ? '1' : '0'}">${p.archived ? 'Show again' : 'Hide this dot'}</button>
+      </div>
     </div>`;
-    L.marker([p.lat,p.lng],{icon}).bindPopup(popup,{maxWidth:200}).addTo(dotGroup);
+    const marker = L.marker([p.lat,p.lng],{icon});
+    marker.bindPopup(popup,{maxWidth:200}).addTo(dotGroup);
   });
   dotGroup.addTo(map); // render markers on the map (do not remove)
 }
@@ -713,6 +764,37 @@ function saveConfig() {
   localStorage.setItem('pos_dash_key',   DASH_KEY);
   closeModal(); fetchAll();
 }
+
+// ── ARCHIVE / RESTORE (one dot at a time) ─────────────────────────────────────
+async function toggleArchive(device_id) {
+  if (!device_id || !WORKER_URL) return;
+  const btn = document.querySelector('.pop-btn[data-archive-id]');
+  const currentlyArchived = btn && btn.dataset.archived === '1';
+  const nextArchived = !currentlyArchived;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(WORKER_URL.replace(/\/$/,'') + '/devices/' + encodeURIComponent(device_id), {
+      method: 'PATCH',
+      headers: { 'Content-Type':'application/json', 'x-api-key': DASH_KEY },
+      body: JSON.stringify({ archived: nextArchived }),
+    });
+    if (!res.ok) throw new Error('http ' + res.status);
+    map.closePopup();
+    await fetchAll();
+    setSyncBadge(nextArchived ? 'Dot hidden' : 'Dot restored');
+  } catch(e) {
+    setSyncBadge('⚠ Archive failed: ' + e.message);
+    if (btn) btn.disabled = false;
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest && e.target.closest('.pop-btn[data-archive-id]');
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  toggleArchive(btn.dataset.archiveId);
+});
 
 // ── HELPERS ────────────────────────────────────────────────────────────────────
 function set(id,txt){const el=document.getElementById(id);if(el)el.textContent=txt;}

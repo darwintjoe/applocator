@@ -1,5 +1,5 @@
 /**
- * POS Coverage — Cloudflare Worker v3 (Phase 1: location source tracking)
+ * POS Coverage — Cloudflare Worker v4 (Phase 2: manual archive / restore)
  *
  * ENDPOINTS:
  *   POST /register       — first-time handshake, assigns hex device ID
@@ -8,6 +8,7 @@
  *   GET  /devices        — all device locations, optional ?app_id=, ?include_archived=1
  *   GET  /apps           — list all known apps with names
  *   PATCH /apps/:app_id  — rename an app
+ *   PATCH /devices/:id   — archive / restore a device (DASHBOARD_KEY only)
  *   GET  /last-seen      — single device timestamps, ?device_id= (Bearer LICENSE_READ_KEY)
  *   GET  /health         — no auth
  */
@@ -61,6 +62,13 @@ export default {
       if (!isDashboard()) return json({ error: 'Unauthorized' }, 401);
       return handleGetApps(env, json);
     }
+    if (method === 'PATCH' && path.startsWith('/devices/')) {
+      // Dashboard-only. DEVICE_KEY must never be accepted here.
+      if (isDevice() || !isDashboard()) return json({ error: 'Unauthorized' }, 401);
+      const device_id = decodeURIComponent(path.slice('/devices/'.length));
+      return handleArchiveDevice(request, device_id, env, json);
+    }
+
     if (method === 'PATCH' && path.startsWith('/apps/')) {
       if (!isDashboard()) return json({ error: 'Unauthorized' }, 401);
       const app_id = decodeURIComponent(path.slice(6));
@@ -250,11 +258,21 @@ async function handleStats(url, env, json) {
     FROM devices ${where}
   `).bind(...params).first();
 
+  // Archived count for the same app filter (independent of the archived-visibility filter)
+  const archivedConditions = ['archived = 1'];
+  const archivedParams = [];
+  if (app_id) { archivedConditions.push('app_id = ?1'); archivedParams.push(app_id); }
+  const archivedResult = await env.DB.prepare(`
+    SELECT COUNT(*) AS archived FROM devices
+    WHERE ${archivedConditions.join(' AND ')}
+  `).bind(...archivedParams).first();
+
   return json({
     total:          result.total          || 0,
     online:         result.online         || 0,
     offline:        result.offline        || 0,
     new_this_month: result.new_this_month || 0,
+    archived:       archivedResult.archived || 0,
   });
 }
 
@@ -278,7 +296,7 @@ async function handleDevices(url, env, json) {
     SELECT
       device_id, app_id, store_name, latitude, longitude, accuracy,
       last_ping, first_seen, loc_source, geo_country, geo_city, geo_asn,
-      ping_count, install_id, loc_updated,
+      ping_count, install_id, loc_updated, archived,
       CASE
         WHEN last_ping >= ?1 THEN 'online'
         WHEN last_ping >= ?2 THEN 'active'
@@ -333,6 +351,43 @@ async function handleRenameApp(request, app_id, env, json) {
     .bind(app_name.trim(), app_id).run();
 
   return json({ ok: true, app_id, app_name: app_name.trim() });
+}
+
+// Archive / restore one device. Dashboard key only (enforced by caller).
+// Rows are never deleted — archived = 1 only.
+async function handleArchiveDevice(request, device_id, env, json) {
+  // Same validation as handleLastSeen: max 64 chars, [A-Za-z0-9_-]
+  if (!device_id || device_id.length > 64 || !/^[A-Za-z0-9_-]+$/.test(device_id)) {
+    return json({ error: 'unknown_device' }, 404);
+  }
+
+  let body = {};
+  try { body = await request.json(); } catch { return json({ error: 'archived must be boolean' }, 400); }
+  if (!body || typeof body.archived !== 'boolean') {
+    return json({ error: 'archived must be boolean' }, 400);
+  }
+  const archived = body.archived ? 1 : 0;
+
+  const row = await env.DB.prepare(
+    `SELECT device_id FROM devices WHERE device_id = ?1`
+  ).bind(device_id).first();
+  if (!row) return json({ error: 'unknown_device' }, 404);
+
+  const now = new Date().toISOString();
+
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE devices SET archived = ?2 WHERE device_id = ?1`)
+      .bind(device_id, archived),
+    env.DB.prepare(`
+      INSERT INTO device_archive_log (device_id, archived, reason, batch, archived_at, updated_at)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+      ON CONFLICT(device_id) DO UPDATE SET
+        archived   = ?2,
+        updated_at = ?6
+    `).bind(device_id, archived, 'manual_' + (archived ? 'archive' : 'restore'), 'manual', now, now),
+  ]);
+
+  return json({ ok: true, device_id, archived: !!archived });
 }
 
 async function ensureApp(app_id, env, now) {
