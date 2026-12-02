@@ -93,6 +93,19 @@ body.dark {
 @keyframes pdot {
   0%,100%{box-shadow:0 0 3px #22c55e} 50%{box-shadow:0 0 8px #22c55e}
 }
+.stat-dot.green.pulse-7 { animation: pdot7 2s ease-in-out infinite; }
+.stat-dot.green.pulse-30 { animation: pdot30 2s ease-in-out infinite; }
+@keyframes pdot7 {
+  0%,100%{box-shadow:0 0 6px #22c55e} 50%{box-shadow:0 0 14px #22c55e}
+}
+@keyframes pdot30 {
+  0%,100%{box-shadow:0 0 9px #22c55e} 50%{box-shadow:0 0 18px #22c55e}
+}
+/* Time-range pulse states on the online pill */
+.stat-dot.pulse-7  { animation: pdot7  2s ease-in-out infinite; }
+.stat-dot.pulse-30 { animation: pdot30 2s ease-in-out infinite; }
+@keyframes pdot7  { 0%,100%{box-shadow:0 0 4px #22c55e} 50%{box-shadow:0 0 12px #22c55ecc} }
+@keyframes pdot30 { 0%,100%{box-shadow:0 0 4px #22c55e} 50%{box-shadow:0 0 18px #22c55ecc} }
 .stat-val {
   font-family: 'JetBrains Mono', monospace;
   font-size: clamp(13px, 1.15vw, 16px); font-weight: 500; color: var(--text);
@@ -170,6 +183,12 @@ body.dark {
 }
 .ctrl-btn:hover  { border-color: var(--text); }
 .ctrl-btn:active { transform: scale(.92); }
+.ctrl-btn.active {
+  background: var(--app-active);
+  color: var(--app-active-text);
+  border-color: transparent;
+}
+.ctrl-btn.active:hover { border-color: var(--app-active-text); }
 
 /* Leaflet zoom styled to match ctrl-btn */
 .leaflet-control-zoom { border:none !important; margin:0 !important; box-shadow:none !important; }
@@ -292,10 +311,10 @@ body.dark {
     </div>
     <div class="top-div"></div>
     <div class="stats-row">
-      <div class="stat-item">
-        <div class="stat-dot green"></div>
+      <div class="stat-item" onclick="toggleTimeRange()" title="Filter dots by last ping (all / 7d / 30d)">
+        <div class="stat-dot green" id="online-dot"></div>
         <div class="stat-val" id="s-online">—</div>
-        <div class="stat-lbl">online</div>
+        <div class="stat-lbl" id="online-lbl">online</div>
       </div>
       <div class="stat-item">
         <div class="stat-dot grey"></div>
@@ -337,6 +356,12 @@ body.dark {
     </svg>
   </button>
   <button class="ctrl-btn" id="theme-btn" onclick="toggleTheme()" title="Light / dark">☀️</button>
+  <button class="ctrl-btn" id="time-btn" onclick="toggleTimeRange()" title="Time filter: all / 7d / 30d">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <polyline points="12 6 12 12 16 14"/>
+    </svg>
+  </button>
   <button class="ctrl-btn" onclick="openModal()" title="Settings">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="3"/>
@@ -408,6 +433,7 @@ let DASH_KEY   = localStorage.getItem('pos_dash_key')   || '';
 
 // ── STATE ──────────────────────────────────────────────────────────────────────
 const OFFLINE_MS  = 90 * 60 * 1000;
+let timeRange     = localStorage.getItem('map_time_range') || 'all';
 let heatLayer     = null;
 let dotGroup      = null;
 let allPoints     = [];       // all devices from server
@@ -656,11 +682,44 @@ function toggleLayer() {
   localStorage.setItem('map_layer', showDotView ? 'dot' : 'heat');
   applyLayer();
 }
+function toggleTimeRange() {
+  timeRange = timeRange === 'all' ? '7d' : timeRange === '7d' ? '30d' : 'all';
+  localStorage.setItem('map_time_range', timeRange);
+  updateOnlinePill();
+  updateTimeBtn();
+  applyLayer(); // re-render dots with the active filter (no refetch)
+}
+function updateOnlinePill() {
+  const dot  = document.getElementById('online-dot');
+  const lbl  = document.getElementById('online-lbl');
+  if (!dot || !lbl) return;
+  dot.className = 'stat-dot green'; // back to normal pdot
+  lbl.textContent = 'online';
+  if (timeRange === '7d') {
+    dot.classList.add('pulse-7');
+    lbl.textContent = 'online · 7d';
+  } else if (timeRange === '30d') {
+    dot.classList.add('pulse-30');
+    lbl.textContent = 'online · 30d';
+  }
+}
+function updateTimeBtn() {
+  const btn = document.getElementById('time-btn');
+  if (btn) btn.classList.toggle('active', timeRange !== 'all');
+}
 function visiblePoints() {
   if (archivedOnly) return allPoints.filter(p => p.archived);
-  const pts = allPoints.filter(p => !p.archived);
-  if (!suspectOnly) return pts;
-  return pts.filter(p => !p.loc_source || p.loc_source === 'ip' || p.loc_source === 'unknown');
+  let pts = allPoints.filter(p => !p.archived);
+  if (suspectOnly) {
+    pts = pts.filter(p => !p.loc_source || p.loc_source === 'ip' || p.loc_source === 'unknown');
+  }
+  // time-range filter (online legend button / time pill)
+  if (timeRange !== 'all') {
+    const now  = Date.now();
+    const cut  = timeRange === '7d' ? now - 604800000 : now - 2592000000;
+    pts = pts.filter(p => p.last_ping && new Date(p.last_ping).getTime() >= cut);
+  }
+  return pts;
 }
 function applyLayer() {
   document.getElementById('layer-icon-dot').style.display  = showDotView ? 'block' : 'none';
@@ -698,8 +757,8 @@ function showDots(pts) {
     const baseColor = online ? '#22c55e' : '#6b7280';
     const color = baseColor; // colour encodes online/offline only
     const hollow = !solid;  // fill/border style encodes source
-    const glow   = (online && solid) ? '0 0 8px 2px #22c55e88' : 'none';
-    const size   = online ? 14 : 10;
+    const glow   = online ? '0 0 9px 2px #22c55ecc' : 'none';
+    const size   = online ? 15 : 9;
     const half   = size / 2;
     const fill   = hollow ? 'transparent' : color;
     const border = hollow ? `2px solid ${color}` : '2px solid rgba(255,255,255,.6)';
@@ -729,7 +788,7 @@ function showDots(pts) {
         <button class="pop-btn ${p.archived ? 'show' : 'hide'}" data-archive-id="${p.device_id || ''}" data-archived="${p.archived ? '1' : '0'}">${p.archived ? 'Show again' : 'Hide this dot'}</button>
       </div>
     </div>`;
-    const marker = L.marker([p.lat,p.lng],{icon});
+    const marker = L.marker([p.lat,p.lng],{icon, zIndexOffset: online ? 1000 : 0});
     marker.bindPopup(popup,{maxWidth:200}).addTo(dotGroup);
   });
   dotGroup.addTo(map); // render markers on the map (do not remove)
@@ -815,6 +874,8 @@ function timeAgo(ts){
 
 // ── BOOT ───────────────────────────────────────────────────────────────────────
 fetchAll();
+updateOnlinePill();
+updateTimeBtn();
 window._refreshTimer = setInterval(fetchAll, 30000);
 </script>
 </body>
